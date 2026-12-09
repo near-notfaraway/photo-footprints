@@ -6,6 +6,8 @@ public actor CityBoundaryStore {
     private let connection: BoundaryConnection
     private let data: CityCatalog
     private let cities: [CityID: CityID]
+    private let pointRule: String?
+    private var directory: [ManualCityID: CityChoice]?
 
     public init(url: URL) throws {
         let connection = try BoundaryConnection(url: url)
@@ -33,12 +35,40 @@ public actor CityBoundaryStore {
         sqlite3_finalize(spatial)
         self.connection = connection
         self.cities = cities
+        pointRule = values["city_point_rule"]
         self.data = CityCatalog(version: CityDataVersion(format: 1, rule: values["rule"]!, digest: digest),
                                 cities: Array(cities.values))
     }
     public func catalog() throws -> CityCatalog {
         try Task.checkCancellation()
         return data
+    }
+    public func manualDirectory() throws -> [ManualCityID: CityChoice] {
+        try Task.checkCancellation()
+        if let directory { return directory }
+        guard pointRule == "point-on-surface-v1" else { throw CityQueryFailure.unavailable }
+        let statement = try connection.prepare("""
+            SELECT ca.country,ca.entity,p.latitude,p.longitude
+            FROM (SELECT DISTINCT country,entity FROM city_area) ca
+            LEFT JOIN city_point p ON ca.country=p.country AND ca.entity=p.entity
+            """)
+        defer { sqlite3_finalize(statement) }
+        var choices: [ManualCityID: CityChoice] = [:]
+        while try connection.next(statement) {
+            try Task.checkCancellation()
+            let lat = sqlite3_column_double(statement, 2)
+            let lon = sqlite3_column_double(statement, 3)
+            guard (2...3).allSatisfy({ [SQLITE_FLOAT, SQLITE_INTEGER].contains(sqlite3_column_type(statement, Int32($0))) }),
+                  CLLocationCoordinate2DIsValid(.init(latitude: lat, longitude: lon)),
+                  let key = CityID(countryCode: connection.text(statement, 0),
+                                   entityID: connection.text(statement, 1), administrativeArea: nil, locality: "lookup"),
+                  let city = cities[key] else { throw CityQueryFailure.unavailable }
+            let choice = CityChoice(city: city, coordinate: Coordinate(latitude: lat, longitude: lon))
+            guard choices.updateValue(choice, forKey: choice.id) == nil else { throw CityQueryFailure.unavailable }
+        }
+        guard !choices.isEmpty else { throw CityQueryFailure.unavailable }
+        directory = choices
+        return choices
     }
     private static let spatialSQL = """
         SELECT area.wkb,city_area.country,city_area.entity FROM bounds

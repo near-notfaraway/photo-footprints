@@ -30,6 +30,25 @@ class CityBuildTests(unittest.TestCase):
         chains = [[{"division_id": "a"}], [{"division_id": "b"}]]
         self.assertIsNone(builder.highest(chains, {"a", "b"}))
 
+    def test_representative_prefers_primary_and_largest_member(self):
+        from shapely.geometry import MultiPolygon, box
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE city(country,entity);
+            CREATE TABLE area(id,wkb,layer);
+            CREATE TABLE city_area(area_rowid,country,entity);
+            INSERT INTO city VALUES ('CN','one');
+            INSERT INTO city_area VALUES (1,'CN','one'),(2,'CN','one');
+        """)
+        db.executemany("INSERT INTO area VALUES (?,?,?)", [
+            ("primary", MultiPolygon([box(0, 0, 1, 1), box(4, 4, 6, 6)]).wkb, 0),
+            ("fallback", box(10, 10, 30, 30).wkb, 1),
+        ])
+        digest = builder.add_city_points(db)
+        self.assertEqual(db.execute("SELECT * FROM city_point").fetchall(), [("CN", "one", 5, 5)])
+        self.assertEqual(len(digest), 64)
+
     @unittest.skipUnless(os.environ.get("CITY_SOURCE_TEST_PATH"), "Needs fixed public inputs")
     def test_rebuild_without_prototype(self):
         source = Path(os.environ["CITY_SOURCE_TEST_PATH"])

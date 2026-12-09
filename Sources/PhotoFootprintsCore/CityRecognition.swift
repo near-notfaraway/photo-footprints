@@ -117,7 +117,12 @@ public enum CityQueryFailure: Error, Equatable, Sendable {
 public protocol CityQuerying: AnyObject {
     func catalog() async throws -> CityCatalog
     func city(at coordinate: Coordinate) async throws -> CityID
+    func manualDirectory() async throws -> [ManualCityID: CityChoice]
     func cancel()
+}
+
+public extension CityQuerying {
+    func manualDirectory() async throws -> [ManualCityID: CityChoice] { throw CityQueryFailure.unavailable }
 }
 
 public struct CityProgress: Sendable {
@@ -135,6 +140,8 @@ public final class CityResolver {
     public private(set) var pauseReason: CityQueryFailure?
     public private(set) var cacheWarning: String?
     public private(set) var foreground = false
+    public private(set) var manualDirectory: [ManualCityID: CityChoice] = [:]
+    public private(set) var directoryUnavailable = false
     private var cache: CityCache
     private let query: any CityQuerying
     private var coordinates: [Coordinate] = []
@@ -171,6 +178,17 @@ public final class CityResolver {
         attempted = []
         pauseReason = nil
         startIfNeeded()
+    }
+    public func loadManualDirectory() async {
+        guard manualDirectory.isEmpty else { return }
+        do {
+            let loaded = try await query.manualDirectory()
+            try Task.checkCancellation()
+            manualDirectory = loaded
+            directoryUnavailable = false
+        } catch {
+            if !Task.isCancelled { directoryUnavailable = true }
+        }
     }
     private func cancelWorker() {
         worker?.cancel()
@@ -240,6 +258,10 @@ public final class OfflineCityQuery: CityQuerying {
     public func city(at coordinate: Coordinate) async throws -> CityID {
         _ = try await catalog()
         return try await store!.city(at: coordinate)
+    }
+    public func manualDirectory() async throws -> [ManualCityID: CityChoice] {
+        _ = try await catalog()
+        return try await store!.manualDirectory()
     }
     public func cancel() {}
 }

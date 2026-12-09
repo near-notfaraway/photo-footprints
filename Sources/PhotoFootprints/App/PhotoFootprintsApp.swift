@@ -8,8 +8,8 @@ struct PhotoFootprintsApp: App {
     var body: some Scene {
         Window("照片足迹", id: "library") {
             LibraryView(model: library)
-                .frame(minWidth: 990, minHeight: 730)
+                .frame(minWidth: 760, minHeight: 540)
         }
-        .defaultSize(width: 1100, height: 740)
+        .defaultSize(width: 1240, height: 760)
     }
 }

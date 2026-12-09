@@ -11,19 +11,20 @@ struct LibraryView: View {
     @State private var timeZone = TimeZone.current
     @State private var browsing = BrowsingState()
     @State private var resolver = CityResolver()
+    @State private var tags = ManualTagStore()
     @State private var mapRegion: MKCoordinateRegion?
     @State private var initializedMonth = false
     @State private var descending = false
+    @State private var viewerDismissal = 0
+    @State private var browserSize = CGSize(width: 760, height: 540)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("照片足迹").font(.title2.bold())
-                    Text("从城市，也从时间。只读浏览 Mac 系统照片库。")
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+        let snapshot = makeSnapshot()
+        VStack(alignment: .leading, spacing: 0) {
+            content(snapshot)
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
                 if model.authorization != .notDetermined {
                     Button("刷新", systemImage: "arrow.clockwise") {
                         Task { await model.refresh() }
@@ -31,20 +32,17 @@ struct LibraryView: View {
                     .disabled(model.state == .loading || model.isRequestingAuthorization)
                 }
             }
-            Divider()
-            content
-            Text("日期使用 Mac 当前时区：\(timeZone.identifier)。不会修改原照片。")
-                .font(.footnote).foregroundStyle(.secondary)
         }
-        .padding(12)
         .task {
+            if tags.entries.values.contains(where: { $0.city != nil }) {
+                await resolver.loadManualDirectory()
+            }
             await model.refresh()
             updateRecognition()
         }
         .onChange(of: model.assets) { _, assets in
             resolver.update(assets)
-            if !initializedMonth, let last = assets.compactMap(\.capturedAt).max() {
-                let day = BrowseClock(timeZone: timeZone).day(last)
+            if !initializedMonth, let day = makeSnapshot().details.values.compactMap(\.day).max() {
                 browsing.browse(YearMonth(day.year, day.month))
                 initializedMonth = true
             }
@@ -56,6 +54,8 @@ struct LibraryView: View {
         }
         .onChange(of: model.revision) { _, _ in reconcileSelection() }
         .onChange(of: resolver.places) { _, _ in reconcileSelection() }
+        .onChange(of: tags.entries) { _, _ in reconcileSelection() }
+        .onChange(of: resolver.manualDirectory.isEmpty) { _, _ in reconcileSelection() }
         .onChange(of: scenePhase) { _, phase in
             updateRecognition()
             // PhotoKit has an unavailable callback, but no became-available callback.
@@ -68,20 +68,23 @@ struct LibraryView: View {
         .onDisappear {
             resolver.setForeground(false)
         }
+        .onGeometryChange(for: CGSize.self, of: \.size) { browserSize = $0 }
         .sheet(isPresented: Binding(get: { browsing.selectedAssetID != nil },
-                                    set: { if !$0 { browsing.closeViewer() } })) {
-            let snapshot = BrowseSnapshot(assets: model.assets, places: resolver.places,
-                                          state: browsing, clock: BrowseClock(timeZone: timeZone))
+                                    set: { if !$0 { browsing.closeViewer() } }),
+               onDismiss: { viewerDismissal += 1 }) {
             let ordered = descending ? Array(snapshot.visibleAssets.reversed()) : snapshot.visibleAssets
-            MediaViewer(assets: model.assets, orderedIDs: ordered.map(\.id),
+            MediaViewer(assets: model.assets, orderedIDs: ordered.map(\.id), details: snapshot.details,
                         available: (model.authorization == .authorized || model.authorization == .limited)
                             && (model.state == .ready || model.state == .loading),
                         revision: model.revision, clock: BrowseClock(timeZone: timeZone),
-                        requests: mediaRequests, state: $browsing)
+                        requests: mediaRequests, resolver: resolver, tags: tags, saveTags: saveTags,
+                        state: $browsing)
+                .frame(width: min(920, max(520, browserSize.width - 48)),
+                       height: min(650, max(360, browserSize.height - 72)))
         }
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(_ snapshot: BrowseSnapshot) -> some View {
         switch model.authorization {
         case .notDetermined:
             VStack(alignment: .leading, spacing: 12) {
@@ -93,7 +96,7 @@ struct LibraryView: View {
                 if model.isRequestingAuthorization {
                     ProgressView("等待系统授权…")
                 }
-            }
+            }.padding(24)
         case .denied:
             Text("照片库访问已被拒绝。请在「系统设置 > 隐私与安全性 > 照片」中允许 Photo Footprints 访问，然后返回或刷新。")
             settingsButton
@@ -120,10 +123,11 @@ struct LibraryView: View {
                                                description: Text("列表不包含隐藏资源。请在「照片」中检查系统照片库和 iCloud 同步，然后刷新。"))
                     }
                 } else {
-                    BrowserView(assets: model.assets, resolver: resolver,
+                    BrowserView(result: snapshot, assetCount: model.assets.count, resolver: resolver,
                                 clock: BrowseClock(timeZone: timeZone),
                                 state: $browsing, mapRegion: $mapRegion, descending: $descending,
-                                mediaRequests: mediaRequests, revision: model.revision)
+                                mediaRequests: mediaRequests, revision: model.revision,
+                                viewerDismissal: viewerDismissal)
                     if model.state == .loading {
                         Text("正在刷新拍摄信息，保留当前选择。").font(.caption).foregroundStyle(.secondary)
                     }
@@ -150,7 +154,22 @@ struct LibraryView: View {
         // A read error or revoked authorization is not proof that selected resources were deleted.
         guard model.state == .ready else { return }
         browsing.reconcileViewer(assetIDs: model.assets.map(\.id), libraryReady: true)
-        browsing.reconcile(with: BrowseSnapshot(assets: model.assets, places: resolver.places,
-                                               state: browsing, clock: BrowseClock(timeZone: timeZone)))
+        browsing.reconcile(with: makeSnapshot())
+    }
+
+    private func makeSnapshot() -> BrowseSnapshot {
+        BrowseSnapshot(assets: model.assets, places: resolver.places,
+                       state: browsing, clock: BrowseClock(timeZone: timeZone),
+                       tags: tags.entries, directory: resolver.manualDirectory)
+    }
+
+    private func saveTags(_ id: String, _ day: TagEdit<Day>, _ city: TagEdit<ManualCityID>) throws {
+        guard browsing.selectedAssetID == id,
+              model.authorization == .authorized || model.authorization == .limited,
+              model.state == .ready, let asset = model.assets.first(where: { $0.id == id }) else {
+            throw ManualTagError.assetUnavailable
+        }
+        try tags.save(asset: asset, recognizedCity: asset.coordinate.flatMap { resolver.places[$0] },
+                      directory: resolver.manualDirectory, day: day, city: city)
     }
 }

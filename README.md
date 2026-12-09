@@ -40,7 +40,7 @@ open /tmp/PhotoFootprints.app
 
 构建应用前需生成一次城市资源；普通应用构建复用生成结果，双架构共用一份资源。运行时只依赖系统 SQLite，不需要 Python 或 GIS 库。
 
-已有应用包含已确认的城市资源时，可直接复用，不必在源码目录保存数据库：
+已有应用包含已确认的城市资源和 `city_point` 代表点表时，可直接复用，不必在源码目录保存数据库。旧资源仍可识别坐标，但不能用于人工城市选择：
 
 ```bash
 PHOTO_FOOTPRINTS_CITY_RESOURCES=/absolute/path/to/existing/PhotoFootprints.app/Contents/Resources \
@@ -65,11 +65,13 @@ cp /absolute/path/to/city-inputs/overture-attribution.html Resources/
 cp /absolute/path/to/city-inputs/wof-source-readme.md Resources/
 ```
 
-`--rebuild` 使用 DuckDB 与 Shapely，从固定原始数据重建，无需原型 SQLite。来源目录有清单中的原型时，额外逐项比较几何、来源和身份；不指定该参数时转换该原型。Parquet 校验按有序逻辑行计算摘要，允许压缩和写入顺序不同；WOF 原文件与署名快照校验字节摘要。两条路径均要求输出路径尚不存在。开发环境依赖为 DuckDB 2.0.1 和 Shapely 2.2；版本改变后应重新核对结果。来源与原型都不包含照片信息。
+`--rebuild` 使用 DuckDB 与 Shapely，从固定原始数据重建，无需原型 SQLite。来源目录有清单中的原型时，额外逐项比较几何、来源和身份；不指定该参数时转换该原型。Parquet 校验按有序逻辑行计算摘要，允许压缩和写入顺序不同；WOF 原文件与署名快照校验字节摘要。两条路径均要求输出路径尚不存在，并使用 Shapely 为有边界的城市生成地图代表点。版本改变后应重新核对生成结果。来源与原型都不包含照片信息。
 
 数据更新随应用更新生效；更新来源前需重新确认许可、覆盖与行政层级。署名与分发义务见 [城市数据许可](Resources/CITY-DATA-LICENSES.md)。`city-sources.json` 记录所有补充 URL、commit、SHA256、当前性与几何来源，SQLite 中保留原始边界署名。
 
 首次打开应用后，点击“访问照片库”，在系统提示中允许访问。应用读取的是系统照片库；请先在 Mac「照片」中启用并同步 iCloud 照片。应用不会修改照片。
+
+在「日期未知」或「地点未知」中打开一项，点「补标」可补记缺失的拍摄日期或城市，也可再编辑或清除。补标保存在 `~/Library/Application Support/PhotoFootprints/manual-tags-v1.json`，仅在本机使用；照片原始信息始终优先。
 
 ## 测试
 
@@ -77,6 +79,6 @@ cp /absolute/path/to/city-inputs/wof-source-readme.md Resources/
 swift test --disable-xctest -Xswiftc -warnings-as-errors
 ```
 
-测试使用 Swift Testing、虚构元数据和媒体请求，不读取或修改私人照片。公开边界集成测试通过 `CITY_DATA_TEST_PATH` 指定已生成的 SQLite；不指定时仅运行小型边界夹具。原生 MapKit 和媒体控件测试仍须与真实前台交互、播放和声音验证区分。
+测试使用 Swift Testing、虚构元数据和媒体请求，不读取或修改私人照片。`CITY_DATA_TEST_PATH` 指定公开边界 SQLite，`CITY_DIRECTORY_TEST_PATH` 指定带代表点表的 SQLite。不指定时仅运行小型夹具。原生 MapKit 和媒体控件测试仍须与真实前台交互、播放和声音验证区分。
 
 离线重建测试使用 `CITY_SOURCE_TEST_PATH=/absolute/path/to/city-inputs python3 scripts/test-city-build.py`，验证没有原型 SQLite 时仍可由固定公开输入重建。来源再获取入口须在联网环境独立验证；构建与单测不代表远程下载已成功。

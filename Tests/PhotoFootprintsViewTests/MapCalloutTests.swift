@@ -14,6 +14,20 @@ struct MapCalloutTests {
     private let p = Coordinate(latitude: 23.1, longitude: 113.3)
     private let q = Coordinate(latitude: 23.0, longitude: 113.8)
 
+    @Test func returnTripHasSeparateDirectedSegmentsAndDatelineFitsLocally() throws {
+        let result = snapshot(routeState())
+        let segments = CityMapView.routeLegs(cities: result.mapCities, stops: result.stops)
+        #expect(segments.count == 2)
+        #expect(segments.map(\.lane) == [1, -1])
+        #expect(segments[0].start == segments[1].end)
+        #expect(segments[0].end == segments[1].start)
+        #expect(CityMapView.routeLegs(cities: result.mapCities, stops: Array(result.stops.prefix(1))).isEmpty)
+        let west = MKMapPoint(CLLocationCoordinate2D(latitude: 15, longitude: -179))
+        let east = MKMapPoint(CLLocationCoordinate2D(latitude: 14, longitude: 179))
+        let rect = try #require(CityMapView.fitRect([west, east]))
+        #expect(rect.width < MKMapRect.world.width / 100)
+    }
+
     @Test func hiddenNativeMarkerSwitchPreservesConfigurationAndSelectionAcrossCameraUpdates() async throws {
         _ = NSApplication.shared
         let state = routeState()
@@ -171,15 +185,15 @@ struct MapCalloutTests {
         state.browse(YearMonth(2026, 8))
         let resolver = CityResolver(cache: CityCache(url: FileManager.default.temporaryDirectory
             .appendingPathComponent("unused-view-test-cache.json")))
+        let result = snapshot(state)
         let host = NSHostingView(rootView: BrowserView(
-            assets: snapshot(state).visibleAssets, resolver: resolver, clock: clock,
+            result: result, assetCount: 31, resolver: resolver, clock: clock,
             state: .constant(state), mapRegion: .constant(nil), descending: .constant(false),
-            mediaRequests: NoMediaRequests(), revision: 0).frame(width: 960))
+            mediaRequests: NoMediaRequests(), revision: 0).frame(width: 760))
         let size = host.fittingSize
         print("Synthetic browser minimum size: \(size)")
-        // Leave room for the library header, footer, padding and native title bar.
-        #expect(size.height <= 620)
-        #expect(size.width <= 960)
+        #expect(size.height <= 540)
+        #expect(size.width <= 760)
     }
 
     private func routeState() -> BrowsingState {

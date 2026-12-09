@@ -3,6 +3,15 @@ import Testing
 @testable import PhotoFootprintsCore
 
 struct PublicCityDataTests {
+    @Test func publicCityDirectorySupportsManualSelection() async throws {
+        guard let path = ProcessInfo.processInfo.environment["CITY_DIRECTORY_TEST_PATH"] else { return }
+        let store = try CityBoundaryStore(url: URL(fileURLWithPath: path))
+        let directory = try await store.manualDirectory()
+        #expect(directory.count == 9_662)
+        let choices = CityChoice.search(in: Array(directory.values), term: "广州")
+        #expect(choices.contains { $0.city.entityID == "wd:Q16572" })
+    }
+
     @Test func approvedPublicAdministrativeCityExamples() async throws {
         guard let path = ProcessInfo.processInfo.environment["CITY_DATA_TEST_PATH"] else { return }
         let store = try CityBoundaryStore(url: URL(fileURLWithPath: path))

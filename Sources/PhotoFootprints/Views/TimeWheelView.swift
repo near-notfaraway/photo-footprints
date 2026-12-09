@@ -5,7 +5,7 @@ struct TimeWheelView: View {
     @Binding var state: BrowsingState
     let snapshot: BrowseSnapshot
     let clock: BrowseClock
-    private let accent = Color(red: 0.14, green: 0.42, blue: 0.32)
+    private let accent = Color.accentColor
 
     private var years: [Int] {
         let first = snapshot.years.first ?? state.displayedMonth.year
@@ -78,7 +78,7 @@ struct TimeWheelView: View {
                                 .background(isSelected(day) ? accent.opacity(0.16) : Color.clear,
                                             in: RoundedRectangle(cornerRadius: 5))
                                 .overlay {
-                                    if isEdge(day) { RoundedRectangle(cornerRadius: 5).stroke(accent, lineWidth: 1.5) }
+                                    if isEdge(day) { RoundedRectangle(cornerRadius: 5).stroke(.primary, lineWidth: 1.5) }
                                 }
                             }
                             .buttonStyle(.plain)
@@ -136,7 +136,7 @@ struct TimeWheelView: View {
         case .all: "点击起始日，再点击结束日"
         case .unknown: "日期未知，不参与日期范围"
         case let .range(start, end):
-            state.rangeDraftStart == nil ? "\(start.label) 至 \(end.label)（含起止日）" : "\(start.label) → 请选择结束日"
+            state.rangeDraftStart == nil ? "\(start.label) 至 \(end.label)（含起止日）" : "暂显示当天，请选择结束日期"
         }
     }
     private func isSelected(_ day: Day) -> Bool {

@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Day: Hashable, Comparable, Sendable {
+public struct Day: Hashable, Comparable, Codable, Sendable {
     public let year: Int
     public let month: Int
     public let day: Int
@@ -9,6 +9,10 @@ public struct Day: Hashable, Comparable, Sendable {
     }
     public static func < (lhs: Self, rhs: Self) -> Bool {
         (lhs.year, lhs.month, lhs.day) < (rhs.year, rhs.month, rhs.day)
+    }
+    public var isValid: Bool {
+        (1...9999).contains(year) && (1...12).contains(month) && (1...31).contains(day)
+            && BrowseClock(timeZone: TimeZone(secondsFromGMT: 0)!).date(self) != nil
     }
 }
 
@@ -59,6 +63,7 @@ public struct RouteStop: Equatable, Identifiable, Sendable {
 
 public struct BrowsingState: Equatable, Sendable {
     public private(set) var selectedCityID: CityID?
+    public private(set) var unknownLocation = false
     public private(set) var timeSelection: TimeSelection = .all
     public private(set) var displayedMonth: YearMonth
     public private(set) var rangeDraftStart: Day?
@@ -66,6 +71,8 @@ public struct BrowsingState: Equatable, Sendable {
     public private(set) var routeVisible = false
     public private(set) var selectedStop: RouteStop?
     public private(set) var selectedAssetID: String?
+    private var viewerOriginID: String?
+    private var viewerOpeningOrder: [String] = []
     public init() {
         let day = BrowseClock().day(Date())
         displayedMonth = YearMonth(day.year, day.month)
@@ -79,7 +86,7 @@ public struct BrowsingState: Equatable, Sendable {
     }
     public mutating func selectTime(_ time: TimeSelection) {
         timeSelection = time
-        if time == .unknown { selectedCityID = nil }
+        if time == .unknown { clearCity() }
         rangeDraftStart = nil
         rangeError = nil
         selectedStop = nil
@@ -99,25 +106,70 @@ public struct BrowsingState: Equatable, Sendable {
     }
     public mutating func selectCity(_ city: CityID?) {
         selectedCityID = city
+        unknownLocation = false
         selectedStop = nil
+    }
+    public mutating func selectUnknownLocation() {
+        clearCity()
+        if timeSelection == .unknown { clearTime() }
+        unknownLocation = true
+        routeVisible = false
     }
     public mutating func clearTime() { selectTime(.all) }
     public mutating func clearCity() { selectCity(nil) }
     public mutating func clearAll() { clearTime(); clearCity() }
     public mutating func clearStop() { selectedStop = nil }
-    public mutating func viewAsset(_ id: String) { selectedAssetID = id }
+    public mutating func viewAsset(_ id: String, orderedIDs: [String] = []) {
+        if selectedAssetID == nil {
+            viewerOriginID = id
+            viewerOpeningOrder = orderedIDs
+        }
+        selectedAssetID = id
+    }
     public mutating func closeViewer() { selectedAssetID = nil }
     public func adjacentAssetID(by offset: Int, orderedIDs: [String]) -> String? {
-        guard let id = selectedAssetID, let index = orderedIDs.firstIndex(of: id),
-              orderedIDs.indices.contains(index + offset) else { return nil }
-        return orderedIDs[index + offset]
+        guard let id = selectedAssetID else { return nil }
+        if let index = orderedIDs.firstIndex(of: id) {
+            guard let target = orderedIDs.index(index, offsetBy: offset,
+                                               limitedBy: offset < 0 ? orderedIDs.startIndex : orderedIDs.endIndex),
+                  target != orderedIDs.endIndex else { return nil }
+            return orderedIDs[target]
+        }
+        guard offset == -1 || offset == 1 else { return nil }
+        return openingNeighbor(of: id, direction: offset, visible: Set(orderedIDs))
+    }
+    public mutating func takeViewerReturnID(orderedIDs: [String]) -> String? {
+        guard selectedAssetID == nil, let origin = viewerOriginID else { return nil }
+        defer {
+            viewerOriginID = nil
+            viewerOpeningOrder = []
+        }
+        if orderedIDs.contains(origin) { return origin }
+        let visible = Set(orderedIDs)
+        guard let index = viewerOpeningOrder.firstIndex(of: origin) else { return orderedIDs.first }
+        for distance in 1..<viewerOpeningOrder.count {
+            for i in [index + distance, index - distance]
+            where viewerOpeningOrder.indices.contains(i) && visible.contains(viewerOpeningOrder[i]) {
+                return viewerOpeningOrder[i]
+            }
+        }
+        return orderedIDs.first
+    }
+    private func openingNeighbor(of id: String, direction: Int, visible: Set<String>) -> String? {
+        guard let index = viewerOpeningOrder.firstIndex(of: id) else { return nil }
+        var i = index + direction
+        while viewerOpeningOrder.indices.contains(i) {
+            if visible.contains(viewerOpeningOrder[i]) { return viewerOpeningOrder[i] }
+            i += direction
+        }
+        return nil
     }
     public mutating func reconcileViewer(assetIDs: [String], libraryReady: Bool) {
         guard libraryReady, let id = selectedAssetID, !assetIDs.contains(id) else { return }
         closeViewer()
     }
     public mutating func toggleRoute() {
-        guard case .range = timeSelection, rangeDraftStart == nil else { return }
+        guard case .range = timeSelection, rangeDraftStart == nil, !unknownLocation else { return }
         routeVisible.toggle()
         selectedStop = nil
     }
@@ -149,6 +201,13 @@ public struct Visit: Identifiable, Sendable {
     public var count: Int
 }
 
+public struct BrowseDetails: Sendable {
+    public let day: Day?
+    public let city: CityID?
+    public let manualDay: Bool
+    public let manualCity: Bool
+}
+
 public struct BrowseSnapshot: Sendable {
     public let visibleAssets: [AssetMetadata]
     public let mapCities: [CitySummary]
@@ -156,47 +215,62 @@ public struct BrowseSnapshot: Sendable {
     public let stops: [RouteStop]
     public let datedCounts: [Day: Int]
     public let years: [Int]
-    private let assets: [AssetMetadata]
-    private let places: [Coordinate: CityID]
-    private let clock: BrowseClock
+    public let unknownLocationCount: Int
+    public let details: [String: BrowseDetails]
 
-    public init(assets: [AssetMetadata], places: [Coordinate: CityID], state: BrowsingState, clock: BrowseClock) {
-        let sorted = AssetMetadata.chronological(assets)
-        self.assets = sorted
-        self.places = places
-        self.clock = clock
-        func city(_ asset: AssetMetadata) -> CityID? { asset.coordinate.flatMap { places[$0] } }
-        let interval: DateInterval?
-        if case let .range(start, end) = state.timeSelection {
-            interval = clock.interval(start: start, end: end)
-        } else { interval = nil }
+    public init(assets: [AssetMetadata], places: [Coordinate: CityID], state: BrowsingState, clock: BrowseClock,
+                tags: [String: ManualTag] = [:], directory: [ManualCityID: CityChoice] = [:]) {
+        let chronological = AssetMetadata.chronological(assets)
+        var representatives: [CityID: Coordinate] = [:]
+        var resolved: [String: BrowseDetails] = [:]
+        for asset in chronological {
+            let tag = tags[asset.id]
+            let point = asset.coordinate
+            let originalCity = point.flatMap { places[$0] }
+            if let originalCity, let point, representatives[originalCity] == nil {
+                representatives[originalCity] = point
+            }
+            let manual = tag?.city.flatMap { directory[$0] }
+            resolved[asset.id] = BrowseDetails(day: asset.capturedAt.map(clock.day) ?? tag?.day,
+                                               city: originalCity ?? manual?.city,
+                                               manualDay: asset.capturedAt == nil && tag?.day != nil,
+                                               manualCity: originalCity == nil && manual != nil)
+        }
+        details = resolved
+        func city(_ asset: AssetMetadata) -> CityID? { resolved[asset.id]?.city }
+        let sorted = chronological.sorted { left, right in
+            let lhs = resolved[left.id]?.day
+            let rhs = resolved[right.id]?.day
+            if lhs == rhs { return false } // Stable sort keeps timestamps and IDs in order.
+            guard let lhs else { return false }
+            guard let rhs else { return true }
+            return lhs < rhs
+        }
         let timed = sorted.filter { asset in
             switch state.timeSelection {
             case .all: return true
-            case .unknown: return asset.capturedAt == nil
-            case .range:
-                guard let date = asset.capturedAt, let interval else { return false }
-                return date >= interval.start && date < interval.end
+            case .unknown: return resolved[asset.id]?.day == nil
+            case let .range(start, end):
+                guard let day = resolved[asset.id]?.day else { return false }
+                return start <= day && day <= end
             }
         }
         let selectedIDs = state.selectedStop.map { Set($0.assetIDs) }
+        unknownLocationCount = timed.filter { city($0) == nil }.count
         visibleAssets = timed.filter {
             if let selectedIDs { return selectedIDs.contains($0.id) }
+            if state.unknownLocation { return city($0) == nil }
             return state.selectedCityID == nil || city($0) == state.selectedCityID
         }
-        // Representatives come from the full current library, never the time intersection.
-        var representatives: [CityID: Coordinate] = [:]
         var counts: [CityID: Int] = [:]
         var timeCounts: [CityID: Int] = [:]
         var days: [Day: Int] = [:]
         var years = Set<Int>()
         for asset in sorted {
-            if let id = city(asset), let coordinate = asset.coordinate {
-                if representatives[id] == nil { representatives[id] = coordinate }
+            if let id = city(asset) {
                 counts[id, default: 0] += 1
             }
-            if let date = asset.capturedAt {
-                let day = clock.day(date)
+            if let day = resolved[asset.id]?.day {
                 years.insert(day.year)
                 if state.selectedCityID == nil || city(asset) == state.selectedCityID {
                     days[day, default: 0] += 1
@@ -208,7 +282,8 @@ public struct BrowseSnapshot: Sendable {
         }
         func summaries(_ counts: [CityID: Int]) -> [CitySummary] {
             counts.compactMap { id, count in
-                representatives[id].map { CitySummary(cityID: id, coordinate: $0, count: count) }
+                (representatives[id] ?? directory[ManualCityID(id)]?.coordinate)
+                    .map { CitySummary(cityID: id, coordinate: $0, count: count) }
             }.sorted { $0.cityID.sortKey < $1.cityID.sortKey }
         }
         allCities = summaries(counts)
@@ -217,8 +292,9 @@ public struct BrowseSnapshot: Sendable {
         self.years = years.sorted()
         var route: [RouteStop] = []
         if state.routeVisible, case .range = state.timeSelection, state.rangeDraftStart == nil {
-            for asset in timed {
-                guard let id = city(asset), asset.coordinate != nil, let date = asset.capturedAt else { continue }
+            let timedIDs = Set(timed.map(\.id))
+            for asset in chronological where timedIDs.contains(asset.id) {
+                guard let id = city(asset), let date = asset.capturedAt else { continue }
                 if route.last?.cityID == id {
                     route[route.count - 1].assetIDs.append(asset.id)
                     route[route.count - 1].end = date
@@ -233,14 +309,15 @@ public struct BrowseSnapshot: Sendable {
 
     public func visits(for city: CityID) -> [Visit] {
         var counts: [Day: Int] = [:]
-        for asset in assets {
-            guard let point = asset.coordinate, places[point] == city, let date = asset.capturedAt else { continue }
-            counts[clock.day(date), default: 0] += 1
+        for detail in details.values {
+            guard detail.city == city, let day = detail.day else { continue }
+            counts[day, default: 0] += 1
         }
         var visits: [Visit] = []
+        let civil = BrowseClock(timeZone: TimeZone(secondsFromGMT: 0)!)
         for day in counts.keys.sorted() {
-            if let last = visits.last, let date = clock.date(last.end),
-               let next = clock.calendar.date(byAdding: .day, value: 1, to: date), clock.day(next) == day {
+            if let last = visits.last, let date = civil.date(last.end),
+               let next = civil.calendar.date(byAdding: .day, value: 1, to: date), civil.day(next) == day {
                 visits[visits.count - 1].end = day
                 visits[visits.count - 1].count += counts[day]!
             } else {
@@ -251,8 +328,8 @@ public struct BrowseSnapshot: Sendable {
     }
 
     public func unknownCount(for city: CityID?) -> Int {
-        assets.filter {
-            $0.capturedAt == nil && (city == nil || $0.coordinate.flatMap { places[$0] } == city)
+        details.values.filter {
+            $0.day == nil && (city == nil || $0.city == city)
         }.count
     }
 }

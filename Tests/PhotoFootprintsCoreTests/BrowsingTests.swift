@@ -11,6 +11,24 @@ struct BrowsingTests {
     private let p = Coordinate(latitude: 30.25, longitude: 120.15)
     private let q = Coordinate(latitude: 31.23, longitude: 121.47)
 
+    @Test func unknownLocationFiltersPhotosWithoutRemovingMapCities() {
+        let day = Day(2025, 1, 1)
+        let records = [asset("mapped", date(day), p), asset("noGPS", date(day), nil),
+                       asset("unmatched", date(day), Coordinate(latitude: 20, longitude: 100)),
+                       asset("outOfRange", nil, nil)]
+        var state = BrowsingState()
+        state.selectTime(.range(day, day))
+        state.selectCity(a)
+        state.toggleRoute()
+        state.selectUnknownLocation()
+        let result = snapshot(records, state)
+        #expect(result.visibleAssets.map(\.id) == ["noGPS", "unmatched"])
+        #expect(result.mapCities.map(\.cityID) == [a])
+        #expect(!state.routeVisible)
+        state.selectCity(a)
+        #expect(snapshot(records, state).visibleAssets.map(\.id) == ["mapped"])
+    }
+
     @Test func inclusiveSpringAndFallDSTUseNextCalendarDay() throws {
         for (day, hours) in [(Day(2025, 3, 9), 23.0), (Day(2025, 11, 2), 25.0)] {
             let interval = try #require(clock.interval(start: day, end: day))

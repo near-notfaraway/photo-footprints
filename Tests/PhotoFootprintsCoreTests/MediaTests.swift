@@ -18,6 +18,7 @@ struct MediaTests {
         state.viewAsset("a")
         #expect(state.selectedAssetID == "a")
         state.closeViewer()
+        #expect(state.takeViewerReturnID(orderedIDs: ["a", "b"]) == "a")
         #expect(state == before)
     }
 
@@ -29,6 +30,27 @@ struct MediaTests {
         state.viewAsset("a")
         #expect(state.adjacentAssetID(by: 1, orderedIDs: ["c", "b", "a"]) == nil)
         #expect(state.adjacentAssetID(by: -1, orderedIDs: []) == nil)
+    }
+
+    @Test func viewerKeepsAnOpenAssetAndFindsLiveNeighborsAfterFiltering() {
+        var state = BrowsingState()
+        state.viewAsset("b", orderedIDs: ["a", "b", "c", "d", "e"])
+        #expect(state.selectedAssetID == "b")
+        #expect(state.adjacentAssetID(by: 1, orderedIDs: ["e", "a", "d"]) == "d")
+        #expect(state.adjacentAssetID(by: -1, orderedIDs: ["e", "a", "d"]) == "a")
+        state.viewAsset("d")
+        #expect(state.adjacentAssetID(by: -1, orderedIDs: ["e", "a", "d"]) == "a")
+        state.closeViewer()
+        #expect(state.takeViewerReturnID(orderedIDs: ["e", "a", "d"]) == "a")
+        #expect(state.takeViewerReturnID(orderedIDs: ["e", "a", "d"]) == nil)
+    }
+
+    @Test func closingViewerReturnsToOpeningRowEvenAfterVisitingAnotherAsset() {
+        var state = BrowsingState()
+        state.viewAsset("b", orderedIDs: ["a", "b", "c"])
+        state.viewAsset("c")
+        state.closeViewer()
+        #expect(state.takeViewerReturnID(orderedIDs: ["c", "b", "a"]) == "b")
     }
 
     @Test func onlySuccessfulLibrarySnapshotConfirmsResourceRemoval() {

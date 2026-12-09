@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sqlite3
@@ -123,6 +124,42 @@ def reconstruct(root, manifest, prototype):
     return sorted(city_rows), selected, geometries
 
 
+def add_city_points(db):
+    from shapely import wkb
+
+    db.execute("""CREATE TABLE city_point(country TEXT,entity TEXT,latitude REAL NOT NULL,
+                 longitude REAL NOT NULL,PRIMARY KEY(country,entity),
+                 FOREIGN KEY(country,entity) REFERENCES city(country,entity))""")
+    best = {}
+    for area, encoded, layer, country, entity in db.execute("""
+        SELECT area.id,area.wkb,area.layer,city_area.country,city_area.entity
+        FROM city_area JOIN area ON area.rowid=city_area.area_rowid
+        JOIN city ON city.country=city_area.country AND city.entity=city_area.entity
+    """):
+        geometry = wkb.loads(encoded)
+        if geometry.geom_type not in ("Polygon", "MultiPolygon"):
+            raise ValueError(f"Unexpected representative geometry: {area}")
+        members = geometry.geoms if geometry.geom_type == "MultiPolygon" else (geometry,)
+        for index, member in enumerate(members):
+            size = member.area
+            if not math.isfinite(size) or size <= 0:
+                continue
+            identity = (country, entity)
+            rank = (layer, -size, area, index)
+            if identity in best and best[identity][0] <= rank:
+                continue
+            point = member.representative_point()
+            if point.is_empty or not member.contains(point) or not (-90 <= point.y <= 90 and -180 <= point.x <= 180):
+                raise ValueError(f"Invalid representative point: {area}")
+            best[identity] = (rank, point.y, point.x)
+    expected = set(db.execute("SELECT DISTINCT country,entity FROM city_area"))
+    if best.keys() != expected:
+        raise ValueError("Representative points do not cover every boundary city")
+    rows = [(*identity, latitude, longitude) for identity, (_, latitude, longitude) in sorted(best.items())]
+    db.executemany("INSERT INTO city_point VALUES(?,?,?,?)", rows)
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def build(root, destination, manifest_path, rebuild):
     manifest = json.loads(manifest_path.read_bytes())
     prototype_path = root / manifest["prototype"]["filename"]
@@ -189,6 +226,7 @@ def build(root, destination, manifest_path, rebuild):
         digest.update(wkb)
     digest.update(json.dumps(sorted((key, value) for key, value in entities.items()), separators=(",", ":")).encode())
     metadata = {"format": "1", "rule": manifest["rule"], "digest": digest.hexdigest(),
+                "city_point_rule": "point-on-surface-v1", "city_point_digest": add_city_points(output),
                 "overture_release": manifest["overture_release"],
                 "wof_revisions": json.dumps(sorted({row["url"].split("/")[5] for row in manifest["fallback_source_rows"]})),
                 "source_manifest_sha256": sha256(manifest_path),
